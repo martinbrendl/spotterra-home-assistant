@@ -173,3 +173,79 @@ class TestUdalosti:
     def test_prazdne(self):
         assert api.udalosti(None) == []
         assert api.udalosti(_stav()) == []
+
+
+# ---------------------------------------------------------------- radar (5. 12.)
+
+def _radar_telo(**kw):
+    d = {"verze": 1, "ted": 1.0, "dalsi_prulet": None, "zdroje": ["flyitaly"],
+         "dosah_nm": 20, "letadla": [
+             {"hex": "a1", "lat": 50.10, "lon": 14.40, "vyska_ft": 3000, "na_zemi": False},
+             {"hex": "a2", "lat": 50.30, "lon": 14.40, "vyska_ft": 9000, "na_zemi": False},
+             {"hex": "g1", "lat": 50.09, "lon": 14.41, "vyska_ft": 0, "na_zemi": True},
+         ]}
+    d.update(kw)
+    return d
+
+
+class TestRadar:
+    def test_JADRO_404_a_409_jsou_nedostupny_radar(self):
+        """Vypnutý radar a chybějící domov nejsou výpadek: karta řekne proč
+        a zdroj se 10 minut neptá. Kdyby to byla obecná chyba, karta by
+        ukazovala „zkouším znovu“ a tlačila by na server po 5 s."""
+        for status, duvod in [(404, "vypnuto"), (409, "bez_polohy")]:
+            a = api.SpotterraApi(_Session([_Odpoved(status, {})]), "sp_x", "https://s")
+            with pytest.raises(api.RadarNedostupny) as e:
+                _run(a.radar())
+            assert str(e.value) == duvod
+
+    def test_401_je_auth_chyba(self):
+        a = api.SpotterraApi(_Session([_Odpoved(401, {})]), "sp_x", "https://s")
+        with pytest.raises(api.SpotterraAuthError):
+            _run(a.radar())
+
+    def test_503_je_docasna(self):
+        a = api.SpotterraApi(_Session([_Odpoved(503, {})]), "sp_x", "https://s")
+        with pytest.raises(api.SpotterraError) as e:
+            _run(a.radar())
+        assert not isinstance(e.value, api.RadarNedostupny)
+
+    def test_token_v_hlavicce(self):
+        s = _Session([_Odpoved(200, _radar_telo())])
+        _run(api.SpotterraApi(s, "sp_x", "https://s").radar())
+        assert s.volani[0]["url"] == "https://s/api/ha/v1/radar"
+        assert s.volani[0]["headers"]["Authorization"] == "Bearer sp_x"
+        assert "sp_x" not in s.volani[0]["url"]
+
+    def test_neznama_verze_radaru(self):
+        with pytest.raises(api.SpotterraError):
+            api.over_tvar_radaru(_radar_telo(verze=2))
+
+    def test_rozbite_body_se_zahodi(self):
+        d = api.over_tvar_radaru(_radar_telo(letadla=[
+            {"hex": "ok", "lat": 1.0, "lon": 2.0}, {"hex": "x", "lat": None, "lon": 2.0},
+            {"lat": 1, "lon": 2}, "nesmysl"]))
+        assert [a["hex"] for a in d["letadla"]] == ["ok"]
+
+
+class TestGeo:
+    def test_JADRO_jen_ve_vzduchu_nejblizsi_prvni(self):
+        """Letadlo na zemi u letiště by v automatizaci „letadlo nad
+        domem“ spouštělo zónu celý den."""
+        out = api.geo_vyber(_radar_telo(), 50.10, 14.40)
+        assert [a["hex"] for a in out] == ["a1", "a2"]
+        assert out[0]["km"] == 0.0 and 21 < out[1]["km"] < 23
+
+    def test_strop(self):
+        d = _radar_telo(letadla=[{"hex": f"h{i}", "lat": 50 + i / 100, "lon": 14.0,
+                                  "na_zemi": False} for i in range(40)])
+        out = api.geo_vyber(d, 50.0, 14.0)
+        assert len(out) == api.GEO_MAX and out[0]["hex"] == "h0"
+
+    def test_atributy_metricky(self):
+        at = api.geo_atributy({"hex": "a1", "vyska_ft": 10000, "rychlost_kt": 250})
+        assert at["vyska_m"] == 3048 and at["rychlost_kmh"] == 463
+
+    def test_vzdalenost(self):
+        # Praha–Brno vzdušnou čarou ~185 km.
+        assert 180 < api.vzdalenost_km(50.08, 14.42, 49.20, 16.61) < 190

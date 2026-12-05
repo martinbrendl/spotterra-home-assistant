@@ -23,10 +23,15 @@ class SpotterraAuthError(SpotterraError):
     """Token neplatí (zrušený v nastavení Spotterry) — potřeba nový."""
 
 
+class RadarNedostupny(SpotterraError):
+    """Radar na serveru vypnutý, nebo chybí domov. Senzory jedou dál."""
+
+
 # Verze tvaru odpovědi, kterou tahle integrace umí číst. Vyšší verze
 # se nečte naslepo: senzor, který ukazuje špatné číslo, je horší než
 # senzor, který přizná, že nerozumí.
 PODPOROVANE_VERZE = {1}
+PODPOROVANE_VERZE_RADARU = {1}
 
 
 class SpotterraApi:
@@ -67,6 +72,33 @@ class SpotterraApi:
         # kurzor přes události, které jsme nikdy neviděli.
         self.kurzor = int(d.get("kurzor") or 0)
         return d
+
+
+    async def radar(self) -> dict[str, Any]:
+        """Polohy letadel kolem domova pro kartu radaru a `geo_location`.
+
+        Zdarma pro všechny. 404 = radar na serveru vypnutý (vypínač
+        HA_RADAR), 409 = ve Spotterře není nastavený domov."""
+        try:
+            async with self._session.get(
+                f"{self._url}/api/ha/v1/radar",
+                headers={"Authorization": f"Bearer {self._token}"},
+                timeout=_timeout(10),
+            ) as r:
+                if r.status == 401:
+                    raise SpotterraAuthError("token")
+                if r.status == 404:
+                    raise RadarNedostupny("vypnuto")
+                if r.status == 409:
+                    raise RadarNedostupny("bez_polohy")
+                if r.status != 200:
+                    raise SpotterraError(f"http_{r.status}")
+                d = await r.json()
+        except SpotterraError:
+            raise
+        except Exception as exc:  # síť, timeout, rozbitý JSON
+            raise SpotterraError(type(exc).__name__) from exc
+        return over_tvar_radaru(d)
 
 
 def _timeout(s: float):
@@ -168,3 +200,68 @@ def udalosti(d: dict | None) -> list[dict]:
         videno.add(uid)
         ven.append(u)
     return ven
+
+
+# ---------------------------------------------------------------- radar
+
+def over_tvar_radaru(d: Any) -> dict[str, Any]:
+    """Odpověď radaru, nebo SpotterraError, když jí nerozumíme."""
+    if not isinstance(d, dict) or d.get("verze") not in PODPOROVANE_VERZE_RADARU:
+        raise SpotterraError("tvar_radaru")
+    if not isinstance(d.get("letadla"), list):
+        raise SpotterraError("letadla")
+    d["letadla"] = [a for a in d["letadla"]
+                    if isinstance(a, dict) and a.get("hex")
+                    and isinstance(a.get("lat"), (int, float))
+                    and isinstance(a.get("lon"), (int, float))]
+    return d
+
+
+def vzdalenost_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Vzdálenost po kouli. Na 30 NM je rovinná chyba zanedbatelná, ale
+    haversine stojí stejně a nemá past u pólů ani přes 180°."""
+    import math
+    r = math.radians
+    a = (math.sin(r(lat2 - lat1) / 2) ** 2
+         + math.cos(r(lat1)) * math.cos(r(lat2)) * math.sin(r(lon2 - lon1) / 2) ** 2)
+    return 6371.0 * 2 * math.asin(min(1.0, math.sqrt(a)))
+
+
+# Kolik letadel dostane entitu `geo_location`. Každá entita je řádek
+# v recorderu při každé změně; patnáct nejbližších stačí na mapu i na
+# spouštěč zóny a nezaplaví databázi Home Assistantu.
+GEO_MAX = 15
+
+
+def geo_vyber(d: dict | None, lat: float, lon: float, n: int = GEO_MAX) -> list[dict]:
+    """Letadla ve vzduchu pro `geo_location`, nejbližší první, s `km`."""
+    ven = []
+    for a in (d or {}).get("letadla") or []:
+        if a.get("na_zemi"):
+            continue
+        ven.append({**a, "km": round(vzdalenost_km(lat, lon, a["lat"], a["lon"]), 1)})
+    ven.sort(key=lambda a: a["km"])
+    return ven[:n]
+
+
+def geo_atributy(a: dict) -> dict:
+    """Atributy entity `geo_location` — metricky, jako ostatní senzory."""
+    ft = a.get("vyska_ft")
+    kt = a.get("rychlost_kt")
+    return {
+        "hex": a.get("hex"),
+        "volaci_znak": a.get("volaci_znak"),
+        "registrace": a.get("registrace"),
+        "typ": a.get("typ"),
+        "typ_nazev": a.get("typ_nazev"),
+        "vyska_m": None if ft is None else int(round(ft * 0.3048)),
+        "rychlost_kmh": None if kt is None else int(round(kt * 1.852)),
+        "kurz": a.get("kurz"),
+        "zajimave": bool(a.get("zajimave")),
+        "duvod": a.get("duvod"),
+        "chybi_ve_sbirce": bool(a.get("chybi_ve_sbirce")),
+    }
+
+
+def nazev_letadla(a: dict) -> str:
+    return (a.get("volaci_znak") or a.get("registrace") or str(a.get("hex") or "")).strip()

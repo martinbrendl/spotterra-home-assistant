@@ -4,18 +4,61 @@ Co je nad tebou, příští přelet, příští průlet ISS — a události
 s hotovou větou pro reproduktor. Stav i události přichází jedním
 dotazem co 30 s (`coordinator.py`); veškerá logika je v `api.py`,
 aby šla testovat bez Home Assistantu.
+
+Radar (5. 12. 2026): karta `custom:spotterra-radar` se integrace ptá
+přes websocket `spotterra/radar` a integrace serveru přes `radar.py`
+(cache 4 s). Kartu servíruje a do frontendu zaregistruje integrace
+sama, uživatel nic nepřidává do zdrojů panelu. Letadla na mapě jsou
+entity `geo_location` (`geo_location.py`). Všechno zdarma.
 """
 from __future__ import annotations
 
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+import logging
+import os
 
+import voluptuous as vol
+
+from homeassistant.components import websocket_api
+from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
+
+from . import api
+from .const import DOMAIN, KARTA_URL, WS_RADAR
 from .coordinator import SpotterraCoordinator
 
-PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.EVENT]
+_LOGGER = logging.getLogger(__name__)
+
+PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.EVENT,
+                             Platform.GEO_LOCATION]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 type SpotterraConfigEntry = ConfigEntry[SpotterraCoordinator]
+
+
+def _verze() -> str:
+    import json
+    try:
+        with open(os.path.join(os.path.dirname(__file__), "manifest.json"), encoding="utf-8") as f:
+            return str(json.load(f).get("version") or "0")
+    except (OSError, ValueError):
+        return "0"
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Karta a websocket jednou za běh HA, ne za každé nastavení."""
+    cesta = os.path.join(os.path.dirname(__file__), "www", "spotterra-radar-card.js")
+    await hass.http.async_register_static_paths([StaticPathConfig(KARTA_URL, cesta, True)])
+    # ?v= podle verze integrace: po aktualizaci přes HACS prohlížeč
+    # nedrží starou kartu z cache.
+    add_extra_js_url(hass, f"{KARTA_URL}?v={await hass.async_add_executor_job(_verze)}")
+    websocket_api.async_register_command(hass, ws_radar)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SpotterraConfigEntry) -> bool:
@@ -28,3 +71,37 @@ async def async_setup_entry(hass: HomeAssistant, entry: SpotterraConfigEntry) ->
 
 async def async_unload_entry(hass: HomeAssistant, entry: SpotterraConfigEntry) -> bool:
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+@callback
+def _nastaveni(hass: HomeAssistant, entry_id: str | None):
+    for e in hass.config_entries.async_entries(DOMAIN):
+        if e.state is ConfigEntryState.LOADED and (entry_id is None or e.entry_id == entry_id):
+            return e
+    return None
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_RADAR,
+    vol.Optional("entry_id"): str,
+})
+@websocket_api.async_response
+async def ws_radar(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Data pro kartu radaru. Domov bere z Home Assistantu (přesně),
+    server ho nevrací (soukromí, viz `app/ha_radar.py`)."""
+    entry = _nastaveni(hass, msg.get("entry_id"))
+    if entry is None:
+        connection.send_error(msg["id"], "nenastaveno", "Spotterra integration is not set up")
+        return
+    try:
+        d = await entry.runtime_data.radar.data()
+    except api.RadarNedostupny as exc:
+        connection.send_error(msg["id"], str(exc), str(exc))
+        return
+    except api.SpotterraError as exc:
+        connection.send_error(msg["id"], "nedostupne", str(exc))
+        return
+    connection.send_result(msg["id"], {
+        **d,
+        "domov": {"lat": hass.config.latitude, "lon": hass.config.longitude},
+    })

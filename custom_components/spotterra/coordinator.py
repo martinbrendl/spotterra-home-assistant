@@ -17,6 +17,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from . import api
+from .radar import RadarZdroj
 from .const import BUS_UDALOST, CONF_TOKEN, CONF_URL, DEFAULT_URL, DOMAIN, SCAN_INTERVAL_S
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,6 +37,8 @@ class SpotterraCoordinator(DataUpdateCoordinator[dict]):
             entry.data[CONF_TOKEN],
             entry.data.get(CONF_URL) or DEFAULT_URL,
         )
+        # Radar (karta + geo_location) má vlastní rytmus a cache, viz radar.py.
+        self.radar = RadarZdroj(self.api)
         # Posluchači z event platformy; plní je `event.py`.
         self.posluchaci_udalosti: list = []
 

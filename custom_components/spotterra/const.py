@@ -20,3 +20,10 @@ BUS_UDALOST = "spotterra_udalost"
 # Druhy událostí, které server posílá (tag push payloadu). `alert` je
 # výchozí; cokoli dalšího přijde pod svým jménem.
 DRUHY_UDALOSTI = ["alert", "hlidka"]
+
+# Radar (5. 12. 2026). Karta se ptá přes websocket, jen když je otevřená;
+# entity geo_location po 20 s (zóna o poloměru 3 km letadlo ve 250 kt
+# při tomhle kroku nepřeskočí: 20 s = 2,6 km).
+WS_RADAR = "spotterra/radar"
+GEO_INTERVAL_S = 20
+KARTA_URL = "/spotterra_static/spotterra-radar-card.js"
