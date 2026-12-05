@@ -10,6 +10,12 @@ přes websocket `spotterra/radar` a integrace serveru přes `radar.py`
 (cache 4 s). Kartu servíruje a do frontendu zaregistruje integrace
 sama, uživatel nic nepřidává do zdrojů panelu. Letadla na mapě jsou
 entity `geo_location` (`geo_location.py`). Všechno zdarma.
+
+Panel „Radar“ v postranním menu (0.2.1): vlastník 5. 12. chtěl, aby si
+uživatel radar nemusel přidávat ručně. Do cizích dashboardů integrace
+nepíše (patří uživateli a úložiště panelů není veřejné API), ale vlastní
+panel přes `panel_custom` je oficiální cesta: objeví se po nastavení
+integrace a zmizí po jejím odebrání.
 """
 from __future__ import annotations
 
@@ -18,7 +24,7 @@ import os
 
 import voluptuous as vol
 
-from homeassistant.components import websocket_api
+from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
@@ -28,7 +34,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from . import api
-from .const import DOMAIN, KARTA_URL, WS_RADAR
+from .const import DOMAIN, KARTA_URL, PANEL_IKONA, PANEL_NAZEV, PANEL_URL, WS_RADAR
 from .coordinator import SpotterraCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,7 +62,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await hass.http.async_register_static_paths([StaticPathConfig(KARTA_URL, cesta, True)])
     # ?v= podle verze integrace: po aktualizaci přes HACS prohlížeč
     # nedrží starou kartu z cache.
-    add_extra_js_url(hass, f"{KARTA_URL}?v={await hass.async_add_executor_job(_verze)}")
+    url = f"{KARTA_URL}?v={await hass.async_add_executor_job(_verze)}"
+    add_extra_js_url(hass, url)
+    hass.data.setdefault(DOMAIN, {})["karta_url"] = url
     websocket_api.async_register_command(hass, ws_radar)
     return True
 
@@ -66,11 +74,40 @@ async def async_setup_entry(hass: HomeAssistant, entry: SpotterraConfigEntry) ->
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await _panel_zapnout(hass)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SpotterraConfigEntry) -> bool:
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if ok and not any(e.state is ConfigEntryState.LOADED and e.entry_id != entry.entry_id
+                      for e in hass.config_entries.async_entries(DOMAIN)):
+        _panel_vypnout(hass)
+    return ok
+
+
+async def _panel_zapnout(hass: HomeAssistant) -> None:
+    """Panel „Radar“ jednou za běh, i při víc nastaveních (doma, chata)."""
+    data = hass.data.setdefault(DOMAIN, {})
+    if data.get("panel"):
+        return
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path=PANEL_URL,
+        webcomponent_name="spotterra-radar-panel",
+        sidebar_title=PANEL_NAZEV,
+        sidebar_icon=PANEL_IKONA,
+        module_url=data.get("karta_url") or KARTA_URL,
+        require_admin=False,
+    )
+    data["panel"] = True
+
+
+@callback
+def _panel_vypnout(hass: HomeAssistant) -> None:
+    data = hass.data.setdefault(DOMAIN, {})
+    if data.pop("panel", False):
+        frontend.async_remove_panel(hass, PANEL_URL)
 
 
 @callback

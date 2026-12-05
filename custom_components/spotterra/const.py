@@ -27,3 +27,8 @@ DRUHY_UDALOSTI = ["alert", "hlidka"]
 WS_RADAR = "spotterra/radar"
 GEO_INTERVAL_S = 20
 KARTA_URL = "/spotterra_static/spotterra-radar-card.js"
+
+# Panel v postranním menu (0.2.1). „Radar“ je stejné slovo česky i anglicky.
+PANEL_URL = "spotterra-radar"
+PANEL_NAZEV = "Radar"
+PANEL_IKONA = "mdi:radar"

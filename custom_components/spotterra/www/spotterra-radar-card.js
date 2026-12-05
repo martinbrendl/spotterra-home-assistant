@@ -11,7 +11,7 @@
  * Bez knihoven a bez sestavení: jeden soubor, který integrace servíruje sama.
  */
 (() => {
-const VERZE = '0.2.0';
+const VERZE = '0.2.1';
 const KROK_MS = 5000;
 const HALF = 40;
 const rad = Math.PI / 180;
@@ -37,6 +37,37 @@ const T = {
 
 const KOKPIT = { bg: '#000', ring: '#4d5a63', ink: '#ffffff', dim: '#9fb0ba', ac: '#ffffff', catch: '#ffb000',
   next: '#ff5ce1', home: '#ffe14d', gnd: '#6b7780', sweep: '47,214,255', font: '"B612 Mono",ui-monospace,monospace' };
+
+// Umístění popisku letadla (x, y = symbol, w = šířka textu, k = měřítko
+// pixelu). `tvrde` = obdélníky jiných popisků a symbolů, ty se nekříží nikdy;
+// `mekke` = stopy a vektory (váha 1) a pevné značky, tedy písmena růžice
+// a Slunce/Měsíc (`v: VAHA_ZNACKY`); vybere se poloha s nejmenší vahou.
+// Běžné letadlo, které by muselo přes pevnou značku, popisek nedostane
+// (5. 12. na mobilu: AEE8DT přes „N“); symbol zůstane a klepnutím se otevře.
+// `nutne` = popisek přednostního letadla se ukáže i přes překryv.
+// Vrací { b: obdélník, strana: 1 vpravo | -1 vlevo } nebo null.
+const POLOHY = [[1, 0], [-1, 0], [1, -18], [-1, -18], [1, 18], [-1, 18]];
+const VAHA_ZNACKY = 10;
+function umistiPopisek(x, y, w, k, tvrde, mekke, nutne) {
+  const h = 28 * k;
+  const kriz = (b, q) => b.x0 < q.x1 && b.x1 > q.x0 && b.y0 < q.y1 && b.y1 > q.y0;
+  let volba = null, nejmene = Infinity;
+  for (const [strana, dy] of POLOHY) {
+    const x0 = strana > 0 ? x + 12 * k : x - 12 * k - w, y0 = y - 14 * k + dy * k;
+    const b = { x0, x1: x0 + w, y0, y1: y0 + h };
+    if (b.x0 < -1.28 || b.x1 > 1.28 || b.y0 < -1.28 || b.y1 > 1.28) continue;
+    if (tvrde.some((q) => kriz(b, q))) continue;
+    const n = mekke.reduce((m, q) => m + (kriz(b, q) ? (q.v || 1) : 0), 0);
+    if (n < nejmene) { volba = { b, strana }; nejmene = n; if (!n) break; }
+  }
+  if (volba && nejmene >= VAHA_ZNACKY && !nutne) volba = null;
+  if (!volba && nutne) {
+    const strana = x > 0.6 ? -1 : 1, x0 = strana > 0 ? x + 12 * k : x - 12 * k - w;
+    volba = { b: { x0, x1: x0 + w, y0: y - 14 * k, y1: y + 14 * k }, strana };
+  }
+  return volba;
+}
+window.__spotterraRadarTest = { umistiPopisek };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -309,6 +340,13 @@ class SpotterraRadar extends HTMLElement {
     o += `<defs><clipPath id="cl">${arc ? `<path d="M0 ${cy} L${arcPath(R).slice(1)} Z"/>` : `<circle r="${R}"/>`}</clipPath>
       <linearGradient id="sw" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="rgba(${P.sweep},0)"/><stop offset="1" stop-color="rgba(${P.sweep},.22)"/></linearGradient></defs>`;
     const dash = `stroke-dasharray="${fs(4)} ${fs(5)}"`;
+    // Měkké překážky popisků: stopy, vektory, purpurová čára, Slunce/Měsíc
+    // a písmena růžice.
+    // Popisek se jim vyhne, když to jde (5. 12.: UAE9JQ psal přes vlastní
+    // stopu a přes značku Měsíce na HA vlastníka).
+    const prek = [];
+    const bod = (x, y, r = 2.5) => prek.push({ x0: x - r * k, x1: x + r * k, y0: y - r * k, y1: y + r * k });
+    const usecka = (x1, y1, x2, y2) => { for (let i = 1; i <= 6; i += 1) bod(x1 + (x2 - x1) * i / 6, y1 + (y2 - y1) * i / 6); };
     if (arc) for (const q of [0.25, 0.5, 0.75, 1]) o += `<path d="${arcPath(R * q)}" fill="none" stroke="${P.ring}" stroke-width="${fs(1.2)}" ${q < 1 ? dash : ''}/>`;
     else for (const q of [0.5, 1]) o += `<circle r="${R * q}" fill="none" stroke="${P.ring}" stroke-width="${fs(1.2)}" ${q < 1 ? dash : ''}/>`;
     // Kompasová růžice: dílky po 5°, čísla po 30° jako na ND.
@@ -319,6 +357,7 @@ class SpotterraRadar extends HTMLElement {
       o += `<line x1="${Math.sin(a) * R}" y1="${cy - Math.cos(a) * R}" x2="${Math.sin(a) * (R - l)}" y2="${cy - Math.cos(a) * (R - l)}" stroke="${P.ink}" stroke-width="${fs(1.2)}"/>`;
       if (b % 30 === 0) {
         const lb = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' }[b] ?? String(b / 10), rr = R + (arc ? 0.085 : 0.1);
+        prek.push({ x0: Math.sin(a) * rr - 9 * k, x1: Math.sin(a) * rr + 9 * k, y0: cy - Math.cos(a) * rr - 8 * k, y1: cy - Math.cos(a) * rr + 8 * k, v: VAHA_ZNACKY });
         o += `<text x="${Math.sin(a) * rr}" y="${cy - Math.cos(a) * rr}" font-size="${fs(b % 90 ? 12 : 14)}" fill="${P.ink}" text-anchor="middle" dominant-baseline="central" font-family='${f}' font-weight="700">${lb}</text>`;
       }
     }
@@ -336,6 +375,7 @@ class SpotterraRadar extends HTMLElement {
         o += key === 'sun'
           ? `<circle cx="${x}" cy="${y}" r="${fs(6)}" fill="${b.el > 0 ? c : 'none'}" stroke="${c}" stroke-width="${fs(1.5)}"/>`
           : `<path d="M${x + 3 * k} ${y - 6 * k} a${fs(6)} ${fs(6)} 0 1 0 0 ${fs(12)} a${fs(4.5)} ${fs(6)} 0 1 1 0 ${-12 * k}Z" fill="${c}"/>`;
+        prek.push({ x0: x - 14 * k, x1: x + 14 * k, y0: y - 8 * k, y1: y + 24 * k, v: VAHA_ZNACKY });
         o += `<text x="${x}" y="${y + 11 * k}" font-size="${fs(11)}" fill="${c}" text-anchor="middle" dominant-baseline="hanging" font-family='${f}' paint-order="stroke" stroke="${P.bg}" stroke-width="${fs(3)}">${Math.round(b.el)}°</text>`;
       }
     }
@@ -344,6 +384,7 @@ class SpotterraRadar extends HTMLElement {
       const v = { x: Math.sin(nx.a.kurz * rad) * nx.a.rychlost_kt / 60, y: Math.cos(nx.a.kurz * rad) * nx.a.rychlost_kt / 60 };
       const tm = Math.max(0, -(nx.x * v.x + nx.y * v.y) / (v.x * v.x + v.y * v.y));
       const [x1, y1] = pj(nx.x, nx.y), [x2, y2] = pj(nx.x + v.x * tm, nx.y + v.y * tm);
+      usecka(x1, y1, x2, y2);
       o += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${P.next}" stroke-width="${fs(2)}" stroke-dasharray="${fs(6)} ${fs(4)}"/><circle cx="${x2}" cy="${y2}" r="${fs(4)}" fill="${P.next}"/>`;
     }
     const popisky = [];
@@ -354,11 +395,13 @@ class SpotterraRadar extends HTMLElement {
       if (this._c.stopy && !s.gnd) s.trail.forEach((q, i) => {
         if (!inside(q.x, q.y)) return;
         const [tx, ty] = pj(q.x, q.y);
+        bod(tx, ty);
         o += `<circle cx="${tx}" cy="${ty}" r="${fs(1.6)}" fill="${c}" opacity="${(0.15 + 0.5 * i / s.trail.length).toFixed(2)}"/>`;
       });
       if (s.gnd) { o += `<rect x="${x - 2.5 * k}" y="${y - 2.5 * k}" width="${fs(5)}" height="${fs(5)}" fill="${c}" data-h="${esc(s.a.hex)}"/>`; continue; }
       if (s.a.rychlost_kt && s.a.kurz != null) {
         const [ex, ey] = pj(s.x + Math.sin(s.a.kurz * rad) * s.a.rychlost_kt / 60, s.y + Math.cos(s.a.kurz * rad) * s.a.rychlost_kt / 60);
+        usecka(x, y, ex, ey);
         o += `<line x1="${x}" y1="${y}" x2="${ex}" y2="${ey}" stroke="${c}" stroke-width="${fs(1.4)}" opacity=".8"/>`;
       }
       o += `<g transform="translate(${x} ${y}) rotate(${(s.a.kurz || 0) - rot}) scale(${(k * (sel ? 1.35 : 1)).toFixed(5)})" data-h="${esc(s.a.hex)}"><path d="M0 -9 L6.5 7 L0 3.5 L-6.5 7 Z" fill="${zaj || jeNx ? c : P.bg}" stroke="${c}" stroke-width="1.8" stroke-linejoin="round"/></g>`;
@@ -370,29 +413,19 @@ class SpotterraRadar extends HTMLElement {
     }
     o += '</g>'; // popisky mimo ořez kruhu, ať je u okraje neusekne
     // Popisky až po symbolech: přednost má vybrané, příští přelet a zajímavé,
-    // pak nejbližší. Popisek zkusí pravou a levou stranu, jinak se vynechá
-    // (symbol zůstane a klepnutím se dá otevřít). Bez toho je shluk u letiště
-    // nečitelný a u okraje se text ořízne.
+    // pak nejbližší. Popisek zkusí šest poloh (vpravo, vlevo, nad a pod nimi)
+    // a nikdy nepřekryje jiný popisek ani symbol; z poloh vybere tu, která
+    // kříží nejméně stop, vektorů a značek Slunce/Měsíce. Když se nevejde,
+    // vynechá se (symbol zůstane a klepnutím se dá otevřít).
     const obsaz = [], halo = `paint-order="stroke" stroke="${P.bg}" stroke-width="${fs(3)}"`;
-    const kryje = (b) => obsaz.some((q) => b.x0 < q.x1 && b.x1 > q.x0 && b.y0 < q.y1 && b.y1 > q.y0);
     popisky.sort((p, q) => p.prio - q.prio || p.s.dist - q.s.dist);
     for (const p of popisky) obsaz.push({ x0: p.x - 9 * k, x1: p.x + 9 * k, y0: p.y - 9 * k, y1: p.y + 9 * k });
     for (const p of popisky) {
-      const w = Math.max(p.r1.length * 7.6, p.r2.length * 6.9) * k, h = 28 * k, y0 = p.y - 14 * k;
-      let volba = null;
-      for (const strana of [1, -1]) {
-        const x0 = strana > 0 ? p.x + 12 * k : p.x - 12 * k - w;
-        const b = { x0, x1: x0 + w, y0, y1: y0 + h };
-        if (b.x0 < -1.28 || b.x1 > 1.28) continue;
-        if (!kryje(b)) { volba = { b, strana }; break; }
-      }
-      if (!volba && p.prio < 3) {
-        const x0 = p.x + 12 * k * (p.x > 0.6 ? -1 : 1) - (p.x > 0.6 ? w : 0);
-        volba = { b: { x0, x1: x0 + w, y0, y1: y0 + h }, strana: p.x > 0.6 ? -1 : 1 };
-      }
+      const w = Math.max(p.r1.length * 7.6, p.r2.length * 6.9) * k;
+      const volba = umistiPopisek(p.x, p.y, w, k, obsaz, prek, p.prio < 3);
       if (!volba) continue;
       obsaz.push(volba.b);
-      const lx = volba.strana > 0 ? volba.b.x0 : volba.b.x1, anc = volba.strana > 0 ? 'start' : 'end', ly = p.y - 3 * k;
+      const lx = volba.strana > 0 ? volba.b.x0 : volba.b.x1, anc = volba.strana > 0 ? 'start' : 'end', ly = volba.b.y0 + 11 * k;
       o += `<text x="${lx}" y="${ly}" text-anchor="${anc}" font-size="${fs(12)}" fill="${p.c}" font-family='${f}' font-weight="700" ${halo}>${esc(p.r1)}</text>`;
       o += `<text x="${lx}" y="${ly + 14 * k}" text-anchor="${anc}" font-size="${fs(11)}" fill="${p.c}" font-family='${f}' ${halo}>${esc(p.r2)}</text>`;
     }
@@ -474,7 +507,41 @@ class SpotterraRadarEditor extends HTMLElement {
   }
 }
 
+// Panel „Radar“ v postranním menu (0.2.1): integrace ho zaregistruje sama,
+// takže radar je vidět hned po instalaci, bez přidávání karty do panelu.
+// Uvnitř je tatáž karta s výchozím nastavením; skrýt jde jako každou položku
+// menu (podržet název menu → upravit).
+class SpotterraRadarPanel extends HTMLElement {
+  set hass(h) { this._hass = h; this._render(); }
+  set narrow(n) { this._narrow = n; this._render(); }
+  set panel(p) { this._panel = p; this._render(); }
+
+  _render() {
+    if (!this._hass) return;
+    if (!this._root) {
+      this._root = this.attachShadow({ mode: 'open' });
+      this._root.innerHTML = `<style>
+        :host{display:block;min-height:100%;background:var(--primary-background-color)}
+        .lista{display:flex;align-items:center;gap:4px;height:var(--header-height,56px);padding:0 12px;box-sizing:border-box;
+          color:var(--app-header-text-color,var(--primary-text-color));background:var(--app-header-background-color,var(--primary-background-color));
+          border-bottom:var(--app-header-border-bottom,1px solid var(--divider-color,transparent));font-size:20px}
+        .obsah{box-sizing:border-box;width:100%;max-width:min(760px,calc(100vh - 170px));min-width:min(100%,320px);margin:0 auto;padding:16px 12px}
+      </style><div class="lista"><ha-menu-button></ha-menu-button><span class="nazev"></span></div><div class="obsah"></div>`;
+      const karta = document.createElement('spotterra-radar');
+      karta.setConfig({ type: 'custom:spotterra-radar', ...(this._panel?.config?.karta || {}) });
+      this._root.querySelector('.obsah').appendChild(karta);
+      this._karta = karta;
+    }
+    this._root.querySelector('.nazev').textContent = this._panel?.title || 'Radar';
+    const menu = this._root.querySelector('ha-menu-button');
+    menu.hass = this._hass;
+    menu.narrow = this._narrow;
+    this._karta.hass = this._hass;
+  }
+}
+
 if (!customElements.get('spotterra-radar')) customElements.define('spotterra-radar', SpotterraRadar);
+if (!customElements.get('spotterra-radar-panel')) customElements.define('spotterra-radar-panel', SpotterraRadarPanel);
 if (!customElements.get('spotterra-radar-editor')) customElements.define('spotterra-radar-editor', SpotterraRadarEditor);
 window.customCards = window.customCards || [];
 if (!window.customCards.some((c) => c.type === 'spotterra-radar')) {
