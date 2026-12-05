@@ -98,9 +98,14 @@ přelet, tabulka strojů v okruhu, nejzajímavější stroj, ISS a graf dne.
 
 <p><img src="https://raw.githubusercontent.com/martinbrendl/spotterra-home-assistant/main/images/radar-detail.png" alt="Klepnutí na letadlo ukáže výšku, rychlost, směr a výšku nad obzorem" width="380"> <img src="https://raw.githubusercontent.com/martinbrendl/spotterra-home-assistant/main/images/radar-spotterra-vysec.png" alt="Vzhled Spotterra v tmavém tématu, režim výseč s výhledem na východ" width="380"></p>
 
-Integrace si kartu přinese sama, nic dalšího z HACS nepotřebuje. Po
-restartu Home Assistantu: **Upravit ovládací panel → Přidat kartu →
-Spotterra Radar**, nebo v YAML:
+Radar je vidět hned po nastavení integrace: v postranním menu přibude
+položka **Radar** s radarem přes celou stránku (od verze 0.2.1). Kdo ji
+nechce, skryje ji jako každou položku menu (podržet název Home Assistant
+nahoře v menu → zaškrtnout, co ukázat).
+
+Do vlastního ovládacího panelu si kartu přidáš taky, integrace ji přinese
+sama a nic dalšího z HACS nepotřebuje: **Upravit ovládací panel → Přidat
+kartu → Spotterra Radar**, nebo v YAML:
 
 ```yaml
 type: custom:spotterra-radar
@@ -207,7 +212,7 @@ visible flyover (sorted by *time*, not distance), the next visible ISS pass,
 a binary sensor for automations and — with Spotterra Pro — spoken alerts via
 the included blueprint. Free for everyone: the **Spotterra Radar** card
 (`type: custom:spotterra-radar`, a cockpit-style navigation display around
-your home) and `geo_location` entities for the 15 nearest aircraft (Map card,
+your home, also as a full-page **Radar** item in the sidebar from 0.2.1) and `geo_location` entities for the 15 nearest aircraft (Map card,
 zone triggers; exclude `geo_location.spotterra_*` from the recorder if you
 don't want their history). A ready-made dashboard is in
 [`dashboards/spotterra.yaml`](dashboards/spotterra.yaml) (replace `domov`
